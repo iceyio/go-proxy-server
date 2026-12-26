@@ -1,0 +1,155 @@
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"gopkg.in/yaml.v3"
+)
+
+const (
+	DefaultListen            = ":8080"
+	DefaultReadHeaderTimeout = 5 * time.Second
+	DefaultIdleTimeout       = 60 * time.Second
+	DefaultRouteTimeout      = 5 * time.Second
+	DefaultBalancer          = "round_robin"
+)
+
+// Duration wraps time.Duration so Go duration strings (e.g. "3s", "500ms")
+// can be decoded cleanly from YAML.
+type Duration struct {
+	time.Duration
+}
+
+// UnmarshalYAML parses a YAML scalar string into a time.Duration.
+func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
+	if value.Kind != yaml.ScalarNode {
+		return fmt.Errorf("duration must be a string, got kind %d", value.Kind)
+	}
+	parsed, err := time.ParseDuration(value.Value)
+	if err != nil {
+		return fmt.Errorf("invalid duration %q: %w", value.Value, err)
+	}
+	d.Duration = parsed
+	return nil
+}
+
+// Config holds the full configuration for go-proxy-server.
+type Config struct {
+	Listen            string        `yaml:"listen"`
+	AdminListen       string        `yaml:"admin_listen"`
+	ReadHeaderTimeout Duration      `yaml:"read_header_timeout"`
+	IdleTimeout       Duration      `yaml:"idle_timeout"`
+	Routes            []RouteConfig `yaml:"routes"`
+}
+
+// RouteConfig defines a single L7 path-prefix route and its upstream pool.
+type RouteConfig struct {
+	PathPrefix  string   `yaml:"path_prefix"`
+	StripPrefix bool     `yaml:"strip_prefix"`
+	Timeout     Duration `yaml:"timeout"`
+	Balancer    string   `yaml:"balancer"`
+	Backends    []string `yaml:"backends"`
+}
+
+// Load reads, parses, applies defaults to, and validates a YAML config file.
+func Load(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("read config %q: %w", path, err)
+	}
+	return Parse(data)
+}
+
+// Parse decodes YAML bytes, applies defaults, and validates the configuration.
+func Parse(data []byte) (*Config, error) {
+	var cfg Config
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&cfg); err != nil && !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("parse yaml: %w", err)
+	}
+	applyDefaults(&cfg)
+	if err := validate(&cfg); err != nil {
+		return nil, err
+	}
+	return &cfg, nil
+}
+
+func applyDefaults(cfg *Config) {
+	if cfg.Listen == "" {
+		cfg.Listen = DefaultListen
+	}
+	if cfg.ReadHeaderTimeout.Duration == 0 {
+		cfg.ReadHeaderTimeout.Duration = DefaultReadHeaderTimeout
+	}
+	if cfg.IdleTimeout.Duration == 0 {
+		cfg.IdleTimeout.Duration = DefaultIdleTimeout
+	}
+	for i := range cfg.Routes {
+		if cfg.Routes[i].Timeout.Duration == 0 {
+			cfg.Routes[i].Timeout.Duration = DefaultRouteTimeout
+		}
+		if cfg.Routes[i].Balancer == "" {
+			cfg.Routes[i].Balancer = DefaultBalancer
+		}
+	}
+}
+
+func validate(cfg *Config) error {
+	if cfg.ReadHeaderTimeout.Duration < 0 {
+		return fmt.Errorf("read_header_timeout must not be negative")
+	}
+	if cfg.IdleTimeout.Duration < 0 {
+		return fmt.Errorf("idle_timeout must not be negative")
+	}
+	if len(cfg.Routes) == 0 {
+		return fmt.Errorf("at least one route is required")
+	}
+
+	seen := make(map[string]struct{}, len(cfg.Routes))
+	for i, r := range cfg.Routes {
+		if r.PathPrefix == "" || !strings.HasPrefix(r.PathPrefix, "/") {
+			return fmt.Errorf("route %d: path_prefix %q must start with '/'", i, r.PathPrefix)
+		}
+		key := canonicalPrefix(r.PathPrefix)
+		if _, dup := seen[key]; dup {
+			return fmt.Errorf("route %d: duplicate path_prefix %q", i, r.PathPrefix)
+		}
+		seen[key] = struct{}{}
+
+		if r.Timeout.Duration < 0 {
+			return fmt.Errorf("route %q: timeout must not be negative", r.PathPrefix)
+		}
+		if r.Balancer != "round_robin" {
+			return fmt.Errorf("route %q: unsupported balancer %q (supported: round_robin)", r.PathPrefix, r.Balancer)
+		}
+		if len(r.Backends) == 0 {
+			return fmt.Errorf("route %q: at least one backend is required", r.PathPrefix)
+		}
+		for j, raw := range r.Backends {
+			u, err := url.Parse(raw)
+			if err != nil {
+				return fmt.Errorf("route %q backend %d: invalid url %q: %w", r.PathPrefix, j, raw, err)
+			}
+			if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+				return fmt.Errorf("route %q backend %d: url %q must use http or https scheme with a host", r.PathPrefix, j, raw)
+			}
+		}
+	}
+	return nil
+}
+
+func canonicalPrefix(p string) string {
+	trimmed := strings.TrimRight(p, "/")
+	if trimmed == "" {
+		return "/"
+	}
+	return trimmed
+}

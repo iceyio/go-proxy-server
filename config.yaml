@@ -1,0 +1,13 @@
+listen: ":8080"
+admin_listen: ":9090"
+read_header_timeout: "5s"
+idle_timeout: "60s"
+
+routes:
+  - path_prefix: "/api"
+    strip_prefix: true
+    timeout: "3s"
+    balancer: "round_robin"
+    backends:
+      - "http://127.0.0.1:9001"
+      - "http://127.0.0.1:9002"

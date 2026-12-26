@@ -1,0 +1,5 @@
+/proxy
+/backend
+/bin/
+*.log
+*.out

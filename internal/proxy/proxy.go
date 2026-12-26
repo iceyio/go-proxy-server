@@ -1,0 +1,228 @@
+package proxy
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/http/httputil"
+	"net/url"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/iceyio/go-proxy-server/internal/config"
+)
+
+// Backend represents a single upstream HTTP/HTTPS target.
+type Backend struct {
+	RawURL string
+	URL    *url.URL
+	proxy  *httputil.ReverseProxy
+}
+
+// Route maps a URL path prefix to a pool of upstream backends.
+type Route struct {
+	PathPrefix  string
+	StripPrefix bool
+	Timeout     time.Duration
+	Balancer    string
+	Backends    []*Backend
+	counter     atomic.Uint64
+}
+
+// Next selects the next backend using lock-free round-robin.
+func (r *Route) Next() *Backend {
+	idx := (r.counter.Add(1) - 1) % uint64(len(r.Backends))
+	return r.Backends[idx]
+}
+
+// Router dispatches incoming HTTP requests to matching routes and backends.
+type Router struct {
+	routes    []*Route
+	transport *http.Transport
+	logger    *slog.Logger
+}
+
+// Snapshot describes the active routing table for admin APIs in JSON or CBOR.
+type Snapshot struct {
+	Routes []RouteSnapshot `json:"routes" cbor:"routes"`
+}
+
+// RouteSnapshot is the serializable view of a single Route.
+type RouteSnapshot struct {
+	PathPrefix  string   `json:"path_prefix" cbor:"path_prefix"`
+	StripPrefix bool     `json:"strip_prefix" cbor:"strip_prefix"`
+	TimeoutMS   int64    `json:"timeout_ms" cbor:"timeout_ms"`
+	Balancer    string   `json:"balancer" cbor:"balancer"`
+	Backends    []string `json:"backends" cbor:"backends"`
+}
+
+// NewRouter compiles a validated Config into a runnable L7 Router.
+func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
+	if cfg == nil {
+		return nil, fmt.Errorf("config must not be nil")
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+
+	// Custom transport with higher per-host pool limits than http.DefaultTransport.
+	transport := &http.Transport{
+		DialContext: (&net.Dialer{
+			Timeout:   2 * time.Second,
+			KeepAlive: 30 * time.Second,
+		}).DialContext,
+		MaxIdleConns:        512,
+		MaxIdleConnsPerHost: 128,
+		MaxConnsPerHost:     256,
+		IdleConnTimeout:     90 * time.Second,
+		TLSHandshakeTimeout: 3 * time.Second,
+	}
+
+	routes := make([]*Route, 0, len(cfg.Routes))
+	for _, rc := range cfg.Routes {
+		if len(rc.Backends) == 0 {
+			return nil, fmt.Errorf("route %q: at least one backend is required", rc.PathPrefix)
+		}
+		route := &Route{
+			PathPrefix:  rc.PathPrefix,
+			StripPrefix: rc.StripPrefix,
+			Timeout:     rc.Timeout.Duration,
+			Balancer:    rc.Balancer,
+			Backends:    make([]*Backend, 0, len(rc.Backends)),
+		}
+		for _, raw := range rc.Backends {
+			u, err := url.Parse(raw)
+			if err != nil {
+				return nil, fmt.Errorf("route %q: parse backend %q: %w", rc.PathPrefix, raw, err)
+			}
+			targetURL := u
+			prefix := rc.PathPrefix
+			strip := rc.StripPrefix
+
+			rp := &httputil.ReverseProxy{
+				Transport: transport,
+				Rewrite: func(pr *httputil.ProxyRequest) {
+					if strip && prefix != "/" {
+						trimmed := strings.TrimRight(prefix, "/")
+						pr.Out.URL.Path = ensureLeadingSlash(strings.TrimPrefix(pr.Out.URL.Path, trimmed))
+						if pr.Out.URL.RawPath != "" {
+							if pr.Out.URL.RawPath == trimmed || strings.HasPrefix(pr.Out.URL.RawPath, trimmed+"/") {
+								pr.Out.URL.RawPath = ensureLeadingSlash(strings.TrimPrefix(pr.Out.URL.RawPath, trimmed))
+							} else {
+								pr.Out.URL.RawPath = ""
+							}
+						}
+					}
+					pr.SetURL(targetURL)
+					pr.SetXForwarded()
+				},
+				ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
+					if errors.Is(err, context.Canceled) {
+						return
+					}
+					logger.Error("upstream request failed",
+						"route", prefix,
+						"backend", targetURL.String(),
+						"method", r.Method,
+						"path", r.URL.Path,
+						"err", err,
+					)
+					var netErr net.Error
+					if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &netErr) && netErr.Timeout()) {
+						http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+						return
+					}
+					http.Error(w, "bad gateway", http.StatusBadGateway)
+				},
+			}
+
+			route.Backends = append(route.Backends, &Backend{
+				RawURL: raw,
+				URL:    targetURL,
+				proxy:  rp,
+			})
+		}
+		routes = append(routes, route)
+	}
+
+	// Longest prefix wins (e.g. /api/v2 matches before /api and /).
+	slices.SortStableFunc(routes, func(a, b *Route) int {
+		return len(b.PathPrefix) - len(a.PathPrefix)
+	})
+
+	return &Router{
+		routes:    routes,
+		transport: transport,
+		logger:    logger,
+	}, nil
+}
+
+// ServeHTTP matches the incoming request path to a route and forwards it.
+func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	route := rt.match(r.URL.Path)
+	if route == nil {
+		http.NotFound(w, r)
+		return
+	}
+
+	backend := route.Next()
+	if route.Timeout > 0 {
+		ctx, cancel := context.WithTimeout(r.Context(), route.Timeout)
+		defer cancel()
+		r = r.WithContext(ctx)
+	}
+	backend.proxy.ServeHTTP(w, r)
+}
+
+// Snapshot returns a serializable copy of the current routing table.
+func (rt *Router) Snapshot() Snapshot {
+	out := make([]RouteSnapshot, len(rt.routes))
+	for i, r := range rt.routes {
+		backends := make([]string, len(r.Backends))
+		for j, b := range r.Backends {
+			backends[j] = b.RawURL
+		}
+		out[i] = RouteSnapshot{
+			PathPrefix:  r.PathPrefix,
+			StripPrefix: r.StripPrefix,
+			TimeoutMS:   r.Timeout.Milliseconds(),
+			Balancer:    r.Balancer,
+			Backends:    backends,
+		}
+	}
+	return Snapshot{Routes: out}
+}
+
+func (rt *Router) match(reqPath string) *Route {
+	for _, r := range rt.routes {
+		if matchPrefix(reqPath, r.PathPrefix) {
+			return r
+		}
+	}
+	return nil
+}
+
+func matchPrefix(reqPath, prefix string) bool {
+	if prefix == "/" {
+		return true
+	}
+	if strings.HasSuffix(prefix, "/") {
+		return strings.HasPrefix(reqPath, prefix)
+	}
+	return reqPath == prefix || strings.HasPrefix(reqPath, prefix+"/")
+}
+
+func ensureLeadingSlash(p string) string {
+	if p == "" {
+		return "/"
+	}
+	if !strings.HasPrefix(p, "/") {
+		return "/" + p
+	}
+	return p
+}
