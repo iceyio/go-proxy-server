@@ -198,9 +198,9 @@ func BenchmarkSnapshotEncoding(b *testing.B) {
 				TimeoutMS:   3000,
 				Balancer:    "round_robin",
 				Backends: []proxy.BackendSnapshot{
-					{URL: "http://127.0.0.1:9001", ActiveConns: 3, Healthy: true},
-					{URL: "http://127.0.0.1:9002", ActiveConns: 1, Healthy: true},
-					{URL: "http://127.0.0.1:9003", ActiveConns: 2, Healthy: true},
+					{URL: "http://127.0.0.1:9001", ActiveConns: 3, Healthy: true, CircuitState: "closed"},
+					{URL: "http://127.0.0.1:9002", ActiveConns: 1, Healthy: true, CircuitState: "closed"},
+					{URL: "http://127.0.0.1:9003", ActiveConns: 2, Healthy: true, CircuitState: "closed"},
 				},
 			},
 			{
@@ -209,8 +209,8 @@ func BenchmarkSnapshotEncoding(b *testing.B) {
 				TimeoutMS:   2000,
 				Balancer:    "round_robin",
 				Backends: []proxy.BackendSnapshot{
-					{URL: "http://127.0.0.1:9101", ActiveConns: 0, Healthy: true},
-					{URL: "http://127.0.0.1:9102", ActiveConns: 0, Healthy: true},
+					{URL: "http://127.0.0.1:9101", ActiveConns: 0, Healthy: true, CircuitState: "closed"},
+					{URL: "http://127.0.0.1:9102", ActiveConns: 0, Healthy: true, CircuitState: "closed"},
 				},
 			},
 		},

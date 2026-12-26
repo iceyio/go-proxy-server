@@ -22,6 +22,11 @@ const (
 	DefaultHealthCheckTimeout            = 2 * time.Second
 	DefaultHealthCheckUnhealthyThreshold = 3
 	DefaultHealthCheckHealthyThreshold   = 2
+	DefaultRetryMaxAttempts              = 2
+	DefaultRetryBackoff                  = 50 * time.Millisecond
+	DefaultCircuitFailureThreshold       = 5
+	DefaultCircuitOpenTimeout            = 15 * time.Second
+	DefaultCircuitHalfOpenMaxReqs        = 1
 	BalancerRoundRobin                   = "round_robin"
 	BalancerLeastConn                    = "least_conn"
 	DefaultBalancer                      = BalancerRoundRobin
@@ -65,14 +70,30 @@ type HealthCheckConfig struct {
 	HealthyThreshold   int      `yaml:"healthy_threshold"`
 }
 
+// RetryConfig configures safe retries for idempotent requests.
+type RetryConfig struct {
+	MaxAttempts int      `yaml:"max_attempts"`
+	Backoff     Duration `yaml:"backoff"`
+}
+
+// CircuitBreakerConfig configures a 3-state (closed, open, half_open)
+// per-backend circuit breaker.
+type CircuitBreakerConfig struct {
+	FailureThreshold int      `yaml:"failure_threshold"`
+	OpenTimeout      Duration `yaml:"open_timeout"`
+	HalfOpenMaxReqs  int      `yaml:"half_open_max_reqs"`
+}
+
 // RouteConfig defines a single L7 path-prefix route and its upstream pool.
 type RouteConfig struct {
-	PathPrefix  string             `yaml:"path_prefix"`
-	StripPrefix bool               `yaml:"strip_prefix"`
-	Timeout     Duration           `yaml:"timeout"`
-	Balancer    string             `yaml:"balancer"`
-	Backends    []string           `yaml:"backends"`
-	HealthCheck *HealthCheckConfig `yaml:"health_check"`
+	PathPrefix     string                `yaml:"path_prefix"`
+	StripPrefix    bool                  `yaml:"strip_prefix"`
+	Timeout        Duration              `yaml:"timeout"`
+	Balancer       string                `yaml:"balancer"`
+	Backends       []string              `yaml:"backends"`
+	HealthCheck    *HealthCheckConfig    `yaml:"health_check"`
+	Retry          *RetryConfig          `yaml:"retry"`
+	CircuitBreaker *CircuitBreakerConfig `yaml:"circuit_breaker"`
 }
 
 // Load reads, parses, applies defaults to, and validates a YAML config file.
@@ -128,6 +149,25 @@ func applyDefaults(cfg *Config) {
 			}
 			if hc.HealthyThreshold == 0 {
 				hc.HealthyThreshold = DefaultHealthCheckHealthyThreshold
+			}
+		}
+		if rt := cfg.Routes[i].Retry; rt != nil {
+			if rt.MaxAttempts == 0 {
+				rt.MaxAttempts = DefaultRetryMaxAttempts
+			}
+			if rt.Backoff.Duration == 0 {
+				rt.Backoff.Duration = DefaultRetryBackoff
+			}
+		}
+		if cb := cfg.Routes[i].CircuitBreaker; cb != nil {
+			if cb.FailureThreshold == 0 {
+				cb.FailureThreshold = DefaultCircuitFailureThreshold
+			}
+			if cb.OpenTimeout.Duration == 0 {
+				cb.OpenTimeout.Duration = DefaultCircuitOpenTimeout
+			}
+			if cb.HalfOpenMaxReqs == 0 {
+				cb.HalfOpenMaxReqs = DefaultCircuitHalfOpenMaxReqs
 			}
 		}
 	}
@@ -192,6 +232,25 @@ func validate(cfg *Config) error {
 			}
 			if hc.HealthyThreshold < 1 {
 				return fmt.Errorf("route %q: health_check.healthy_threshold must be at least 1", r.PathPrefix)
+			}
+		}
+		if rt := r.Retry; rt != nil {
+			if rt.MaxAttempts < 1 {
+				return fmt.Errorf("route %q: retry.max_attempts must be at least 1", r.PathPrefix)
+			}
+			if rt.Backoff.Duration < 0 {
+				return fmt.Errorf("route %q: retry.backoff must not be negative", r.PathPrefix)
+			}
+		}
+		if cb := r.CircuitBreaker; cb != nil {
+			if cb.FailureThreshold < 1 {
+				return fmt.Errorf("route %q: circuit_breaker.failure_threshold must be at least 1", r.PathPrefix)
+			}
+			if cb.OpenTimeout.Duration <= 0 {
+				return fmt.Errorf("route %q: circuit_breaker.open_timeout must be positive", r.PathPrefix)
+			}
+			if cb.HalfOpenMaxReqs < 1 {
+				return fmt.Errorf("route %q: circuit_breaker.half_open_max_reqs must be at least 1", r.PathPrefix)
 			}
 		}
 	}

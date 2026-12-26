@@ -257,7 +257,7 @@ func BenchmarkBalancers(b *testing.B) {
 		b.ResetTimer()
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
-				be := bal.Acquire()
+				be, _ := bal.Acquire()
 				bal.Release(be)
 			}
 		})
@@ -271,7 +271,7 @@ func BenchmarkBalancers(b *testing.B) {
 		b.ResetTimer()
 		b.RunParallel(func(pb *testing.PB) {
 			for pb.Next() {
-				be := bal.Acquire()
+				be, _ := bal.Acquire()
 				bal.Release(be)
 			}
 		})

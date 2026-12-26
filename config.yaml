@@ -17,3 +17,10 @@ routes:
       timeout: "2s"
       unhealthy_threshold: 3
       healthy_threshold: 2
+    retry:
+      max_attempts: 2
+      backoff: "50ms"
+    circuit_breaker:
+      failure_threshold: 5
+      open_timeout: "15s"
+      half_open_max_reqs: 1

@@ -340,6 +340,150 @@ routes:
 `,
 			wantErr: "health_check.unhealthy_threshold",
 		},
+		{
+			name: "retry applies defaults",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    retry: {}
+`,
+			check: func(t *testing.T, cfg *Config) {
+				rt := cfg.Routes[0].Retry
+				if rt == nil {
+					t.Fatal("expected Retry to be non-nil")
+				}
+				if rt.MaxAttempts != DefaultRetryMaxAttempts {
+					t.Fatalf("MaxAttempts = %d, want %d", rt.MaxAttempts, DefaultRetryMaxAttempts)
+				}
+				if rt.Backoff.Duration != DefaultRetryBackoff {
+					t.Fatalf("Backoff = %v, want %v", rt.Backoff.Duration, DefaultRetryBackoff)
+				}
+			},
+		},
+		{
+			name: "retry parses full config",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    retry:
+      max_attempts: 3
+      backoff: "25ms"
+`,
+			check: func(t *testing.T, cfg *Config) {
+				rt := cfg.Routes[0].Retry
+				if rt == nil || rt.MaxAttempts != 3 || rt.Backoff.Duration != 25*time.Millisecond {
+					t.Fatalf("unexpected Retry: %+v", rt)
+				}
+			},
+		},
+		{
+			name: "retry invalid max_attempts",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    retry:
+      max_attempts: -1
+`,
+			wantErr: "retry.max_attempts",
+		},
+		{
+			name: "retry negative backoff",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    retry:
+      backoff: "-10ms"
+`,
+			wantErr: "retry.backoff",
+		},
+		{
+			name: "circuit_breaker applies defaults",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    circuit_breaker: {}
+`,
+			check: func(t *testing.T, cfg *Config) {
+				cb := cfg.Routes[0].CircuitBreaker
+				if cb == nil {
+					t.Fatal("expected CircuitBreaker to be non-nil")
+				}
+				if cb.FailureThreshold != DefaultCircuitFailureThreshold {
+					t.Fatalf("FailureThreshold = %d, want %d", cb.FailureThreshold, DefaultCircuitFailureThreshold)
+				}
+				if cb.OpenTimeout.Duration != DefaultCircuitOpenTimeout {
+					t.Fatalf("OpenTimeout = %v, want %v", cb.OpenTimeout.Duration, DefaultCircuitOpenTimeout)
+				}
+				if cb.HalfOpenMaxReqs != DefaultCircuitHalfOpenMaxReqs {
+					t.Fatalf("HalfOpenMaxReqs = %d, want %d", cb.HalfOpenMaxReqs, DefaultCircuitHalfOpenMaxReqs)
+				}
+			},
+		},
+		{
+			name: "circuit_breaker parses full config",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    circuit_breaker:
+      failure_threshold: 4
+      open_timeout: "30s"
+      half_open_max_reqs: 2
+`,
+			check: func(t *testing.T, cfg *Config) {
+				cb := cfg.Routes[0].CircuitBreaker
+				if cb == nil || cb.FailureThreshold != 4 || cb.OpenTimeout.Duration != 30*time.Second || cb.HalfOpenMaxReqs != 2 {
+					t.Fatalf("unexpected CircuitBreaker: %+v", cb)
+				}
+			},
+		},
+		{
+			name: "circuit_breaker invalid failure_threshold",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    circuit_breaker:
+      failure_threshold: -1
+`,
+			wantErr: "circuit_breaker.failure_threshold",
+		},
+		{
+			name: "circuit_breaker negative open_timeout",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    circuit_breaker:
+      open_timeout: "-1s"
+`,
+			wantErr: "circuit_breaker.open_timeout",
+		},
+		{
+			name: "circuit_breaker invalid half_open_max_reqs",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    circuit_breaker:
+      half_open_max_reqs: -1
+`,
+			wantErr: "circuit_breaker.half_open_max_reqs",
+		},
 	}
 
 	for _, tc := range tests {
