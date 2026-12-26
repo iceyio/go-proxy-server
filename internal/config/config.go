@@ -32,13 +32,11 @@ const (
 	DefaultBalancer                      = BalancerRoundRobin
 )
 
-// Duration wraps time.Duration so Go duration strings (e.g. "3s", "500ms")
-// can be decoded cleanly from YAML.
+// wraps time.Duration for yaml strings like "3s" or "500ms"
 type Duration struct {
 	time.Duration
 }
 
-// UnmarshalYAML parses a YAML scalar string into a time.Duration.
 func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 	if value.Kind != yaml.ScalarNode {
 		return fmt.Errorf("duration must be a string, got kind %d", value.Kind)
@@ -51,13 +49,11 @@ func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
-// TLSConfig configures optional TLS termination on the proxy listener.
 type TLSConfig struct {
 	CertFile string `yaml:"cert_file"`
 	KeyFile  string `yaml:"key_file"`
 }
 
-// Config holds the full configuration for go-proxy-server.
 type Config struct {
 	Listen            string        `yaml:"listen"`
 	AdminListen       string        `yaml:"admin_listen"`
@@ -67,8 +63,6 @@ type Config struct {
 	Routes            []RouteConfig `yaml:"routes"`
 }
 
-// HealthCheckConfig configures active HTTP probing and passive failure tracking
-// for a route's upstream backends.
 type HealthCheckConfig struct {
 	Path               string   `yaml:"path"`
 	Interval           Duration `yaml:"interval"`
@@ -77,21 +71,17 @@ type HealthCheckConfig struct {
 	HealthyThreshold   int      `yaml:"healthy_threshold"`
 }
 
-// RetryConfig configures safe retries for idempotent requests.
 type RetryConfig struct {
 	MaxAttempts int      `yaml:"max_attempts"`
 	Backoff     Duration `yaml:"backoff"`
 }
 
-// CircuitBreakerConfig configures a 3-state (closed, open, half_open)
-// per-backend circuit breaker.
 type CircuitBreakerConfig struct {
 	FailureThreshold int      `yaml:"failure_threshold"`
 	OpenTimeout      Duration `yaml:"open_timeout"`
 	HalfOpenMaxReqs  int      `yaml:"half_open_max_reqs"`
 }
 
-// RouteConfig defines a single L7 path-prefix route and its upstream pool.
 type RouteConfig struct {
 	PathPrefix     string                `yaml:"path_prefix"`
 	StripPrefix    bool                  `yaml:"strip_prefix"`
@@ -103,7 +93,6 @@ type RouteConfig struct {
 	CircuitBreaker *CircuitBreakerConfig `yaml:"circuit_breaker"`
 }
 
-// Load reads, parses, applies defaults to, and validates a YAML config file.
 func Load(path string) (*Config, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
@@ -112,7 +101,6 @@ func Load(path string) (*Config, error) {
 	return Parse(data)
 }
 
-// Parse decodes YAML bytes, applies defaults, and validates the configuration.
 func Parse(data []byte) (*Config, error) {
 	var cfg Config
 	dec := yaml.NewDecoder(bytes.NewReader(data))

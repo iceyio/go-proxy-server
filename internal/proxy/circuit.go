@@ -7,7 +7,6 @@ import (
 	"github.com/iceyio/go-proxy-server/internal/config"
 )
 
-// CircuitState represents the current state of a backend circuit breaker.
 type CircuitState string
 
 const (
@@ -157,7 +156,6 @@ func (cb *circuitBreaker) recordCancel(isProbe bool) {
 	cb.mu.Unlock()
 }
 
-// CircuitState returns the backend's circuit breaker state, or empty string if disabled.
 func (b *Backend) CircuitState() CircuitState {
 	if b.breaker == nil {
 		return ""

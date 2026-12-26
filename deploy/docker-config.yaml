@@ -1,0 +1,27 @@
+listen: ":8080"
+admin_listen: ":9090"
+read_header_timeout: "5s"
+idle_timeout: "60s"
+
+routes:
+  - path_prefix: "/api"
+    strip_prefix: true
+    timeout: "3s"
+    balancer: "least_conn"
+    backends:
+      - "http://backend-1:9001"
+      - "http://backend-2:9002"
+      - "http://backend-3:9003"
+    health_check:
+      path: "/health"
+      interval: "2s"
+      timeout: "1s"
+      unhealthy_threshold: 2
+      healthy_threshold: 2
+    retry:
+      max_attempts: 2
+      backoff: "25ms"
+    circuit_breaker:
+      failure_threshold: 3
+      open_timeout: "10s"
+      half_open_max_reqs: 1

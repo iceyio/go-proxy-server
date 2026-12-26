@@ -9,7 +9,6 @@ import (
 	"github.com/iceyio/go-proxy-server/internal/config"
 )
 
-// Balancer selects an upstream backend for a request and tracks in-flight load.
 type Balancer interface {
 	Acquire() (*Backend, bool)
 	AcquireExcluding(excluded []*Backend) (*Backend, bool)

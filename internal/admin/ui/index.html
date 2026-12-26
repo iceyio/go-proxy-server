@@ -1,0 +1,523 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>go-proxy-server</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #141414;
+      --surface: #1c1c1c;
+      --surface-hover: #232323;
+      --border: #2b2b2b;
+      --text: #e5e5e5;
+      --muted: #8a8a8a;
+      --ok: #4ade80;
+      --warn: #e3b341;
+      --err: #f87171;
+      --font-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    }
+
+    *, *::before, *::after {
+      box-sizing: border-box;
+    }
+
+    ::selection {
+      background: rgba(255, 255, 255, 0.16);
+      color: var(--text);
+    }
+
+    html, body {
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      color: var(--text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      line-height: 1.45;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    .mono {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .app {
+      max-width: 1120px;
+      margin: 0 auto;
+      padding: 0 20px 32px;
+    }
+
+    .topbar {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 18px 0 14px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .topbar h1 {
+      margin: 0;
+      font-size: 15px;
+      font-weight: 600;
+      letter-spacing: -0.01em;
+      white-space: nowrap;
+    }
+
+    .uptime {
+      font-size: 12px;
+      color: var(--muted);
+      white-space: nowrap;
+    }
+
+    .metrics-strip {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      margin-top: 20px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      overflow: hidden;
+    }
+
+    .metric-cell {
+      padding: 14px 16px;
+      border-right: 1px solid var(--border);
+      min-width: 0;
+    }
+
+    .metric-cell:last-child {
+      border-right: none;
+    }
+
+    .metric-label {
+      font-size: 12px;
+      color: var(--muted);
+      margin-bottom: 4px;
+    }
+
+    .metric-value {
+      font-size: 20px;
+      font-weight: 600;
+      color: var(--text);
+      letter-spacing: -0.02em;
+    }
+
+    .table-wrap {
+      margin-top: 20px;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      background: var(--surface);
+      overflow-x: auto;
+    }
+
+    table {
+      width: 100%;
+      border-collapse: collapse;
+      min-width: 680px;
+    }
+
+    th {
+      text-align: left;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--muted);
+      padding: 10px 14px;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    th.num, td.num {
+      text-align: right;
+    }
+
+    td {
+      padding: 11px 14px;
+      border-bottom: 1px solid var(--border);
+      vertical-align: middle;
+      font-size: 13px;
+    }
+
+    tbody tr:last-child td {
+      border-bottom: none;
+    }
+
+    tbody tr:hover {
+      background: var(--surface-hover);
+    }
+
+    .ok { color: var(--ok); }
+    .warn { color: var(--warn); }
+    .err { color: var(--err); }
+    .muted { color: var(--muted); }
+
+    .skeleton-bar {
+      display: inline-block;
+      height: 12px;
+      border-radius: 4px;
+      background: #2a2a2a;
+      width: 64px;
+    }
+
+    .empty-state {
+      padding: 36px 20px;
+      text-align: center;
+      color: var(--muted);
+      font-size: 13px;
+    }
+
+    @media (max-width: 600px) {
+      .app {
+        padding: 0 12px 24px;
+      }
+      .metrics-strip {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+      }
+      .metric-cell:nth-child(2) {
+        border-right: none;
+      }
+      .metric-cell:nth-child(-n+2) {
+        border-bottom: 1px solid var(--border);
+      }
+    }
+  </style>
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <h1>go-proxy-server</h1>
+      <span class="uptime mono" id="mUptime"></span>
+    </header>
+
+    <section class="metrics-strip" aria-label="Summary metrics">
+      <div class="metric-cell">
+        <div class="metric-label">Requests</div>
+        <div class="metric-value mono" id="mReqs">-</div>
+      </div>
+      <div class="metric-cell">
+        <div class="metric-label">RPS</div>
+        <div class="metric-value mono" id="mRps">-</div>
+      </div>
+      <div class="metric-cell">
+        <div class="metric-label">Error Rate</div>
+        <div class="metric-value mono" id="mErrRate">-</div>
+      </div>
+      <div class="metric-cell">
+        <div class="metric-label">Healthy</div>
+        <div class="metric-value mono" id="mHealthy">-</div>
+      </div>
+    </section>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Route</th>
+            <th>Backend</th>
+            <th>Health</th>
+            <th>Circuit</th>
+            <th class="num">Active</th>
+            <th class="num">Requests</th>
+            <th class="num">Errors</th>
+            <th class="num">P95</th>
+          </tr>
+        </thead>
+        <tbody id="routesBody">
+          <tr>
+            <td><span class="skeleton-bar" style="width:44px"></span></td>
+            <td><span class="skeleton-bar" style="width:150px"></span></td>
+            <td><span class="skeleton-bar" style="width:52px"></span></td>
+            <td><span class="skeleton-bar" style="width:46px"></span></td>
+            <td class="num"><span class="skeleton-bar" style="width:28px"></span></td>
+            <td class="num"><span class="skeleton-bar" style="width:36px"></span></td>
+            <td class="num"><span class="skeleton-bar" style="width:28px"></span></td>
+            <td class="num"><span class="skeleton-bar" style="width:56px"></span></td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <script>
+    (function () {
+      const textDecoder = new TextDecoder("utf-8");
+
+      function decodeFloat16(h) {
+        const sign = (h & 0x8000) ? -1 : 1;
+        const exp = (h >> 10) & 0x1f;
+        const frac = h & 0x03ff;
+        if (exp === 0) return sign * Math.pow(2, -14) * (frac / 1024);
+        if (exp === 0x1f) return frac ? NaN : sign * Infinity;
+        return sign * Math.pow(2, exp - 15) * (1 + frac / 1024);
+      }
+
+      function decodeCBOR(buffer) {
+        const view = new DataView(buffer);
+        const bytes = new Uint8Array(buffer);
+        let offset = 0;
+
+        function readUint(ai) {
+          if (ai < 24) return ai;
+          if (ai === 24) return view.getUint8(offset++);
+          if (ai === 25) { const v = view.getUint16(offset, false); offset += 2; return v; }
+          if (ai === 26) { const v = view.getUint32(offset, false); offset += 4; return v; }
+          if (ai === 27) {
+            const hi = view.getUint32(offset, false);
+            const lo = view.getUint32(offset + 4, false);
+            offset += 8;
+            return hi * 4294967296 + lo;
+          }
+          throw new Error("Unsupported CBOR additional info: " + ai);
+        }
+
+        function readItem() {
+          if (offset >= bytes.length) throw new Error("Unexpected end of CBOR payload");
+          const initial = bytes[offset++];
+          const major = initial >> 5;
+          const ai = initial & 0x1f;
+
+          if (major === 0) return readUint(ai);
+          if (major === 1) return -1 - readUint(ai);
+          if (major === 2) {
+            if (ai === 31) {
+              const chunks = [];
+              let total = 0;
+              while (bytes[offset] !== 0xff) {
+                const chunk = readItem();
+                chunks.push(chunk);
+                total += chunk.length;
+              }
+              offset++;
+              const out = new Uint8Array(total);
+              let pos = 0;
+              for (const c of chunks) { out.set(c, pos); pos += c.length; }
+              return out;
+            }
+            const len = readUint(ai);
+            const out = bytes.slice(offset, offset + len);
+            offset += len;
+            return out;
+          }
+          if (major === 3) {
+            if (ai === 31) {
+              let str = "";
+              while (bytes[offset] !== 0xff) str += readItem();
+              offset++;
+              return str;
+            }
+            const len = readUint(ai);
+            const slice = bytes.subarray(offset, offset + len);
+            offset += len;
+            return textDecoder.decode(slice);
+          }
+          if (major === 4) {
+            const arr = [];
+            if (ai === 31) {
+              while (bytes[offset] !== 0xff) arr.push(readItem());
+              offset++;
+              return arr;
+            }
+            const len = readUint(ai);
+            for (let i = 0; i < len; i++) arr.push(readItem());
+            return arr;
+          }
+          if (major === 5) {
+            const obj = {};
+            if (ai === 31) {
+              while (bytes[offset] !== 0xff) {
+                const k = readItem();
+                obj[k] = readItem();
+              }
+              offset++;
+              return obj;
+            }
+            const len = readUint(ai);
+            for (let i = 0; i < len; i++) {
+              const k = readItem();
+              obj[k] = readItem();
+            }
+            return obj;
+          }
+          if (major === 7) {
+            if (ai === 20) return false;
+            if (ai === 21) return true;
+            if (ai === 22) return null;
+            if (ai === 23) return undefined;
+            if (ai === 25) { const v = view.getUint16(offset, false); offset += 2; return decodeFloat16(v); }
+            if (ai === 26) { const v = view.getFloat32(offset, false); offset += 4; return v; }
+            if (ai === 27) { const v = view.getFloat64(offset, false); offset += 8; return v; }
+            if (ai < 24) return ai;
+            throw new Error("Unsupported CBOR simple value: " + ai);
+          }
+          throw new Error("Unsupported CBOR major type: " + major);
+        }
+
+        return readItem();
+      }
+
+      const els = {
+        mUptime: document.getElementById("mUptime"),
+        mReqs: document.getElementById("mReqs"),
+        mRps: document.getElementById("mRps"),
+        mErrRate: document.getElementById("mErrRate"),
+        mHealthy: document.getElementById("mHealthy"),
+        routesBody: document.getElementById("routesBody"),
+      };
+
+      let ws = null;
+      let prevReqs = null;
+      let prevTs = null;
+      let currentRps = 0;
+      let reconnectTimer = null;
+      let reconnectAttempt = 0;
+
+      function formatUptime(sec) {
+        const s = Math.max(0, Math.floor(sec || 0));
+        const h = Math.floor(s / 3600);
+        const m = Math.floor((s % 3600) / 60);
+        const rem = s % 60;
+        if (h > 0) return "up " + h + "h " + m + "m";
+        if (m > 0) return "up " + m + "m " + rem + "s";
+        return "up " + rem + "s";
+      }
+
+      function esc(str) {
+        return String(str)
+          .replace(/&/g, "&amp;")
+          .replace(/</g, "&lt;")
+          .replace(/>/g, "&gt;")
+          .replace(/"/g, "&quot;");
+      }
+
+      function healthText(healthy) {
+        return healthy
+          ? '<span class="ok">healthy</span>'
+          : '<span class="err">unhealthy</span>';
+      }
+
+      function circuitText(state) {
+        if (!state) return '<span class="muted">off</span>';
+        if (state === "closed") return '<span class="ok">closed</span>';
+        if (state === "half_open") return '<span class="warn">half_open</span>';
+        if (state === "open") return '<span class="err">open</span>';
+        return '<span class="muted">' + esc(state) + '</span>';
+      }
+
+      function render(snap) {
+        const routes = Array.isArray(snap.routes) ? snap.routes : [];
+        let healthy = 0;
+        let total = 0;
+        const rows = [];
+
+        for (const rt of routes) {
+          const backends = Array.isArray(rt.backends) ? rt.backends : [];
+          for (const b of backends) {
+            total++;
+            if (b.healthy) healthy++;
+            rows.push({ rt, b });
+          }
+        }
+
+        const totalReqs = snap.total_reqs || 0;
+        const errReqs = snap.error_reqs || 0;
+        const errRate = totalReqs > 0 ? (errReqs / totalReqs) * 100 : 0;
+
+        els.mUptime.textContent = formatUptime(snap.uptime_sec);
+        els.mReqs.textContent = totalReqs.toLocaleString();
+        els.mRps.textContent = currentRps.toFixed(1);
+        els.mErrRate.textContent = errRate.toFixed(1) + "%";
+        els.mErrRate.classList.toggle("err", errRate > 0);
+        els.mHealthy.textContent = healthy + " / " + total;
+        els.mHealthy.classList.toggle("ok", total > 0 && healthy === total);
+        els.mHealthy.classList.toggle("err", total > 0 && healthy < total);
+
+        if (rows.length === 0) {
+          els.routesBody.innerHTML = '<tr><td colspan="8" class="empty-state">No routes configured.</td></tr>';
+          return;
+        }
+
+        els.routesBody.innerHTML = rows.map(function (item) {
+          const rt = item.rt;
+          const b = item.b;
+          const p95 = Number(b.p95_latency_ms || 0).toFixed(2);
+          const errs = b.error_reqs || 0;
+          const errCls = errs > 0 ? "num mono err" : "num mono";
+
+          return (
+            '<tr>' +
+              '<td class="mono">' + esc(rt.path_prefix) + '</td>' +
+              '<td class="mono">' + esc(b.url) + '</td>' +
+              '<td>' + healthText(b.healthy) + '</td>' +
+              '<td class="mono">' + circuitText(b.circuit_state) + '</td>' +
+              '<td class="num mono">' + (b.active_conns || 0) + '</td>' +
+              '<td class="num mono">' + (b.total_reqs || 0).toLocaleString() + '</td>' +
+              '<td class="' + errCls + '">' + errs.toLocaleString() + '</td>' +
+              '<td class="num mono">' + p95 + ' ms</td>' +
+            '</tr>'
+          );
+        }).join("");
+      }
+
+      function scheduleReconnect() {
+        if (reconnectTimer !== null) clearTimeout(reconnectTimer);
+        const delay = Math.min(500 * Math.pow(2, reconnectAttempt), 8000);
+        reconnectAttempt++;
+        reconnectTimer = setTimeout(connect, delay);
+      }
+
+      function connect() {
+        if (reconnectTimer !== null) {
+          clearTimeout(reconnectTimer);
+          reconnectTimer = null;
+        }
+        if (ws) {
+          ws.onopen = ws.onmessage = ws.onerror = ws.onclose = null;
+          ws.close();
+          ws = null;
+        }
+
+        const proto = location.protocol === "https:" ? "wss:" : "ws:";
+        const socket = new WebSocket(proto + "//" + location.host + "/ws/metrics");
+        socket.binaryType = "arraybuffer";
+        ws = socket;
+
+        socket.onopen = function () {
+          reconnectAttempt = 0;
+        };
+
+        socket.onmessage = function (event) {
+          if (!(event.data instanceof ArrayBuffer)) return;
+          let snap;
+          try {
+            snap = decodeCBOR(event.data);
+          } catch (_) {
+            return;
+          }
+
+          const ts = snap.timestamp_ms || Date.now();
+          const reqs = snap.total_reqs || 0;
+          if (prevTs !== null && prevReqs !== null && ts > prevTs) {
+            currentRps = Math.max(0, (reqs - prevReqs) / ((ts - prevTs) / 1000));
+          }
+          prevTs = ts;
+          prevReqs = reqs;
+
+          render(snap);
+        };
+
+        socket.onerror = function () {};
+
+        socket.onclose = function () {
+          if (ws !== socket) return;
+          ws = null;
+          scheduleReconnect();
+        };
+      }
+
+      connect();
+    })();
+  </script>
+</body>
+</html>

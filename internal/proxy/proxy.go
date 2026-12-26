@@ -18,7 +18,6 @@ import (
 	"github.com/iceyio/go-proxy-server/internal/config"
 )
 
-// Backend represents a single upstream HTTP/HTTPS target.
 type Backend struct {
 	RawURL          string
 	URL             *url.URL
@@ -29,14 +28,15 @@ type Backend struct {
 	consecFailures  int
 	consecSuccesses int
 	breaker         *circuitBreaker
+	totalReqs       atomic.Uint64
+	errorReqs       atomic.Uint64
+	latency         latencyTracker
 }
 
-// ActiveConns returns the current number of in-flight requests on this backend.
 func (b *Backend) ActiveConns() int64 {
 	return b.activeConns.Load()
 }
 
-// Route maps a URL path prefix to a pool of upstream backends.
 type Route struct {
 	PathPrefix  string
 	StripPrefix bool
@@ -47,17 +47,14 @@ type Route struct {
 	balancer    Balancer
 }
 
-// Acquire selects the next eligible backend and increments its active connection count.
 func (r *Route) Acquire() (*Backend, bool) {
 	return r.balancer.Acquire()
 }
 
-// AcquireExcluding selects an eligible backend not present in excluded.
 func (r *Route) AcquireExcluding(excluded []*Backend) (*Backend, bool) {
 	return r.balancer.AcquireExcluding(excluded)
 }
 
-// Release decrements the active connection count for a backend acquired from this route.
 func (r *Route) Release(b *Backend) {
 	r.balancer.Release(b)
 }
@@ -78,6 +75,8 @@ type attemptState struct {
 	routeCtx        context.Context
 	retryErr        error
 	circuitRecorded bool
+	attemptErr      bool
+	statusCode      int
 }
 
 func attemptStateFromContext(ctx context.Context) *attemptState {
@@ -102,16 +101,18 @@ func isRetryableStatus(code int) bool {
 		code == http.StatusGatewayTimeout
 }
 
-// Router dispatches incoming HTTP requests to matching routes and backends.
 type Router struct {
 	routes    []*Route
 	transport *http.Transport
 	logger    *slog.Logger
 	cancel    context.CancelFunc
 	wg        sync.WaitGroup
+	startedAt time.Time
+	totalReqs atomic.Uint64
+	errorReqs atomic.Uint64
+	retries   atomic.Uint64
 }
 
-// Close stops background health checkers and closes idle upstream connections.
 func (rt *Router) Close() {
 	if rt.cancel != nil {
 		rt.cancel()
@@ -120,20 +121,26 @@ func (rt *Router) Close() {
 	rt.transport.CloseIdleConnections()
 }
 
-// Snapshot describes the active routing table for admin APIs in JSON or CBOR.
 type Snapshot struct {
-	Routes []RouteSnapshot `json:"routes" cbor:"routes"`
+	TimestampMS int64           `json:"timestamp_ms" cbor:"timestamp_ms"`
+	UptimeSec   int64           `json:"uptime_sec" cbor:"uptime_sec"`
+	TotalReqs   uint64          `json:"total_reqs" cbor:"total_reqs"`
+	ErrorReqs   uint64          `json:"error_reqs" cbor:"error_reqs"`
+	Retries     uint64          `json:"retries" cbor:"retries"`
+	Routes      []RouteSnapshot `json:"routes" cbor:"routes"`
 }
 
-// BackendSnapshot is the serializable view of a single upstream backend.
 type BackendSnapshot struct {
-	URL          string `json:"url" cbor:"url"`
-	ActiveConns  int64  `json:"active_conns" cbor:"active_conns"`
-	Healthy      bool   `json:"healthy" cbor:"healthy"`
-	CircuitState string `json:"circuit_state,omitempty" cbor:"circuit_state,omitempty"`
+	URL          string  `json:"url" cbor:"url"`
+	ActiveConns  int64   `json:"active_conns" cbor:"active_conns"`
+	Healthy      bool    `json:"healthy" cbor:"healthy"`
+	CircuitState string  `json:"circuit_state,omitempty" cbor:"circuit_state,omitempty"`
+	TotalReqs    uint64  `json:"total_reqs" cbor:"total_reqs"`
+	ErrorReqs    uint64  `json:"error_reqs" cbor:"error_reqs"`
+	AvgLatencyMS float64 `json:"avg_latency_ms" cbor:"avg_latency_ms"`
+	P95LatencyMS float64 `json:"p95_latency_ms" cbor:"p95_latency_ms"`
 }
 
-// RouteSnapshot is the serializable view of a single Route.
 type RouteSnapshot struct {
 	PathPrefix  string            `json:"path_prefix" cbor:"path_prefix"`
 	StripPrefix bool              `json:"strip_prefix" cbor:"strip_prefix"`
@@ -142,7 +149,6 @@ type RouteSnapshot struct {
 	Backends    []BackendSnapshot `json:"backends" cbor:"backends"`
 }
 
-// NewRouter compiles a validated Config into a runnable L7 Router.
 func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 	if cfg == nil {
 		return nil, fmt.Errorf("config must not be nil")
@@ -151,7 +157,7 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 		logger = slog.Default()
 	}
 
-	// Custom transport with higher per-host pool limits than http.DefaultTransport.
+	// higher per-host pool limits than http.DefaultTransport
 	transport := &http.Transport{
 		DialContext: (&net.Dialer{
 			Timeout:   2 * time.Second,
@@ -264,6 +270,7 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 						st.retryErr = err
 						return
 					}
+					st.attemptErr = true
 					if hc != nil && backend.recordFailure(hc.UnhealthyThreshold) {
 						logger.Warn("backend marked unhealthy",
 							"route", prefix,
@@ -294,10 +301,10 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 					)
 					writeProxyError(w, err)
 				},
-			}
-			if hc != nil || backend.breaker != nil || retryCfg != nil {
-				rp.ModifyResponse = func(resp *http.Response) error {
+				ModifyResponse: func(resp *http.Response) error {
 					st := attemptStateFromContext(resp.Request.Context())
+					st.statusCode = resp.StatusCode
+					st.attemptErr = resp.StatusCode >= http.StatusInternalServerError
 					if resp.StatusCode >= http.StatusInternalServerError {
 						if hc != nil && backend.recordFailure(hc.UnhealthyThreshold) {
 							logger.Warn("backend marked unhealthy",
@@ -336,7 +343,7 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 						st.circuitRecorded = true
 					}
 					return nil
-				}
+				},
 			}
 
 			backend.proxy = rp
@@ -353,7 +360,7 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 		}
 	}
 
-	// Longest prefix wins (e.g. /api/v2 matches before /api and /).
+	// longest prefix wins
 	slices.SortStableFunc(routes, func(a, b *Route) int {
 		return len(b.PathPrefix) - len(a.PathPrefix)
 	})
@@ -364,6 +371,7 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 		transport: transport,
 		logger:    logger,
 		cancel:    cancel,
+		startedAt: time.Now(),
 	}
 	for _, p := range probes {
 		rt.startHealthChecker(ctx, p.route, p.hc)
@@ -371,13 +379,14 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 	return rt, nil
 }
 
-// ServeHTTP matches the incoming request path to a route and forwards it.
 func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	route := rt.match(r.URL.Path)
 	if route == nil {
 		http.NotFound(w, r)
 		return
 	}
+
+	rt.totalReqs.Add(1)
 
 	routeCtx := r.Context()
 	if route.Timeout > 0 {
@@ -394,23 +403,28 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var tried []*Backend
 	var lastErr error
 	for attempt := range maxAttempts {
-		if attempt > 0 && route.Retry != nil && route.Retry.Backoff.Duration > 0 {
-			shift := min(attempt-1, 6)
-			delay := route.Retry.Backoff.Duration << shift
-			timer := time.NewTimer(delay)
-			select {
-			case <-timer.C:
-			case <-routeCtx.Done():
-				timer.Stop()
-				if errors.Is(routeCtx.Err(), context.DeadlineExceeded) {
-					http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+		if attempt > 0 {
+			rt.retries.Add(1)
+			if route.Retry != nil && route.Retry.Backoff.Duration > 0 {
+				shift := min(attempt-1, 6)
+				delay := route.Retry.Backoff.Duration << shift
+				timer := time.NewTimer(delay)
+				select {
+				case <-timer.C:
+				case <-routeCtx.Done():
+					timer.Stop()
+					rt.errorReqs.Add(1)
+					if errors.Is(routeCtx.Err(), context.DeadlineExceeded) {
+						http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
+					}
+					return
 				}
-				return
 			}
 		}
 
 		backend, isProbe := route.AcquireExcluding(tried)
 		if backend == nil {
+			rt.errorReqs.Add(1)
 			if attempt == 0 {
 				http.Error(w, "service unavailable", http.StatusServiceUnavailable)
 				return
@@ -419,8 +433,11 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		retryErr := rt.runAttempt(w, r, routeCtx, route, backend, isProbe, attempt < maxAttempts-1)
+		retryErr, attemptErr := rt.runAttempt(w, r, routeCtx, route, backend, isProbe, attempt < maxAttempts-1)
 		if retryErr == nil {
+			if attemptErr {
+				rt.errorReqs.Add(1)
+			}
 			return
 		}
 		tried = append(tried, backend)
@@ -428,7 +445,7 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-func (rt *Router) runAttempt(w http.ResponseWriter, r *http.Request, routeCtx context.Context, route *Route, backend *Backend, isProbe bool, canRetry bool) error {
+func (rt *Router) runAttempt(w http.ResponseWriter, r *http.Request, routeCtx context.Context, route *Route, backend *Backend, isProbe bool, canRetry bool) (error, bool) {
 	defer route.Release(backend)
 	st := &attemptState{
 		canRetry: canRetry,
@@ -440,9 +457,11 @@ func (rt *Router) runAttempt(w http.ResponseWriter, r *http.Request, routeCtx co
 			backend.breaker.recordCancel(true)
 		}
 	}()
+	start := time.Now()
 	attemptCtx := context.WithValue(routeCtx, attemptStateKey{}, st)
 	backend.proxy.ServeHTTP(w, r.WithContext(attemptCtx))
-	return st.retryErr
+	backend.recordOutcome(time.Since(start), st.attemptErr)
+	return st.retryErr, st.attemptErr
 }
 
 func writeProxyError(w http.ResponseWriter, err error) {
@@ -459,17 +478,21 @@ func writeProxyError(w http.ResponseWriter, err error) {
 	http.Error(w, "bad gateway", http.StatusBadGateway)
 }
 
-// Snapshot returns a serializable copy of the current routing table.
 func (rt *Router) Snapshot() Snapshot {
 	out := make([]RouteSnapshot, len(rt.routes))
 	for i, r := range rt.routes {
 		backends := make([]BackendSnapshot, len(r.Backends))
 		for j, b := range r.Backends {
+			avgMS, p95MS := b.latency.stats()
 			backends[j] = BackendSnapshot{
 				URL:          b.RawURL,
 				ActiveConns:  b.ActiveConns(),
 				Healthy:      b.Healthy(),
 				CircuitState: string(b.CircuitState()),
+				TotalReqs:    b.totalReqs.Load(),
+				ErrorReqs:    b.errorReqs.Load(),
+				AvgLatencyMS: avgMS,
+				P95LatencyMS: p95MS,
 			}
 		}
 		out[i] = RouteSnapshot{
@@ -480,7 +503,18 @@ func (rt *Router) Snapshot() Snapshot {
 			Backends:    backends,
 		}
 	}
-	return Snapshot{Routes: out}
+	var uptime int64
+	if !rt.startedAt.IsZero() {
+		uptime = int64(time.Since(rt.startedAt).Seconds())
+	}
+	return Snapshot{
+		TimestampMS: time.Now().UnixMilli(),
+		UptimeSec:   uptime,
+		TotalReqs:   rt.totalReqs.Load(),
+		ErrorReqs:   rt.errorReqs.Load(),
+		Retries:     rt.retries.Load(),
+		Routes:      out,
+	}
 }
 
 func (rt *Router) match(reqPath string) *Route {

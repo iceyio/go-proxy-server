@@ -330,7 +330,7 @@ func TestCircuitBreakerHalfOpenFailureReopens(t *testing.T) {
 
 	time.Sleep(50 * time.Millisecond)
 
-	// Half-open probe fails and immediately re-opens circuit.
+	// failed probe reopens circuit
 	resp, err := http.Get(ps.URL + "/item")
 	if err != nil {
 		t.Fatalf("GET probe: %v", err)
@@ -523,7 +523,7 @@ func TestCircuitBreakerHalfOpenClientCancelDoesNotWedge(t *testing.T) {
 	<-done
 	close(releaseProbe)
 
-	// Wait briefly for server-side request handler to release half_open slot.
+	// wait for half_open slot release
 	waitForCondition(t, time.Second, func() bool {
 		return rt.routes[0].Backends[0].canTryCircuit()
 	}, "half_open slot to be released after client cancel")

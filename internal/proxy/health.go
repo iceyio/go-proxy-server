@@ -11,7 +11,6 @@ import (
 	"github.com/iceyio/go-proxy-server/internal/config"
 )
 
-// Healthy reports whether the backend is currently eligible to receive traffic.
 func (b *Backend) Healthy() bool {
 	return b.healthy.Load()
 }

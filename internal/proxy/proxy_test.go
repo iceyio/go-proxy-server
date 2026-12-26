@@ -66,7 +66,7 @@ func TestRoutingLongestPrefixAndSegmentBoundary(t *testing.T) {
 		{"/api/v2/items", "v2"},
 		{"/api/users", "api"},
 		{"/api", "api"},
-		{"/apiv2", "root"}, // must NOT match /api
+		{"/apiv2", "root"}, // shouldn't match /api
 		{"/other", "root"},
 	}
 
@@ -169,7 +169,7 @@ func TestRoundRobinDistributionAndConcurrency(t *testing.T) {
 	ps := httptest.NewServer(rt)
 	defer ps.Close()
 
-	// Sequential check verifies strict rotation.
+	// sequential rotation
 	wantOrder := []string{"b1", "b2", "b3", "b1", "b2", "b3"}
 	for i, want := range wantOrder {
 		resp, err := http.Get(ps.URL + "/check")
@@ -184,7 +184,7 @@ func TestRoundRobinDistributionAndConcurrency(t *testing.T) {
 		}
 	}
 
-	// Concurrent check verifies race safety and balanced counts.
+	// concurrent distribution
 	const total = 30
 	var (
 		mu     sync.Mutex
@@ -228,7 +228,7 @@ func TestXForwardedHeaders(t *testing.T) {
 	defer ps.Close()
 
 	req, _ := http.NewRequest(http.MethodGet, ps.URL+"/headers", nil)
-	// Untrusted incoming X-Forwarded-For should be replaced by Rewrite + SetXForwarded.
+	// spoofed header should be overwritten
 	req.Header.Set("X-Forwarded-For", "1.2.3.4")
 
 	resp, err := http.DefaultClient.Do(req)

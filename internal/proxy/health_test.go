@@ -142,7 +142,7 @@ func TestPassiveHealthCheckEjectsOn5xx(t *testing.T) {
 	ps := httptest.NewServer(rt)
 	defer ps.Close()
 
-	// Drive 4 requests across round-robin: b1 gets 2 x 503 and is ejected.
+	// 4 rr requests -> 2 failures on b1, ejects it
 	for range 4 {
 		resp, err := http.Get(ps.URL + "/check")
 		if err != nil {
