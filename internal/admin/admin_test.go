@@ -130,6 +130,12 @@ func TestRoutesNegotiation(t *testing.T) {
 	if len(jsonSnap.Routes) != 2 {
 		t.Fatalf("got %d routes, want 2", len(jsonSnap.Routes))
 	}
+	if len(jsonSnap.Routes[1].Backends) != 2 {
+		t.Fatalf("got %d backends for route %q, want 2", len(jsonSnap.Routes[1].Backends), jsonSnap.Routes[1].PathPrefix)
+	}
+	if jsonSnap.Routes[1].Backends[0].URL == "" {
+		t.Fatalf("expected backend URL to be populated, got empty string")
+	}
 
 	// q=0 rejects CBOR and falls back to JSON
 	req = httptest.NewRequest(http.MethodGet, "/routes", nil)
@@ -187,14 +193,21 @@ func BenchmarkSnapshotEncoding(b *testing.B) {
 				StripPrefix: true,
 				TimeoutMS:   3000,
 				Balancer:    "round_robin",
-				Backends:    []string{"http://127.0.0.1:9001", "http://127.0.0.1:9002", "http://127.0.0.1:9003"},
+				Backends: []proxy.BackendSnapshot{
+					{URL: "http://127.0.0.1:9001", ActiveConns: 3},
+					{URL: "http://127.0.0.1:9002", ActiveConns: 1},
+					{URL: "http://127.0.0.1:9003", ActiveConns: 2},
+				},
 			},
 			{
 				PathPrefix:  "/auth",
 				StripPrefix: false,
 				TimeoutMS:   2000,
 				Balancer:    "round_robin",
-				Backends:    []string{"http://127.0.0.1:9101", "http://127.0.0.1:9102"},
+				Backends: []proxy.BackendSnapshot{
+					{URL: "http://127.0.0.1:9101", ActiveConns: 0},
+					{URL: "http://127.0.0.1:9102", ActiveConns: 0},
+				},
 			},
 		},
 	}

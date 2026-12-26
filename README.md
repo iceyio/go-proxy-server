@@ -7,7 +7,7 @@ Lightweight L7 reverse proxy and load balancer in Go.
 - YAML configuration with strict field checking, defaults, and validation (`internal/config`)
 - Path-prefix routing (longest prefix wins, segment-boundary safe) with optional `strip_prefix`
 - Shared `http.Transport` connection pool (`MaxIdleConnsPerHost: 128`, `MaxConnsPerHost: 256`)
-- Lock-free atomic round-robin load balancing
+- Round-robin and least-connections (`round_robin`, `least_conn`) load balancing with active connection tracking
 - Per-route timeouts (`504 Gateway Timeout`) and upstream failure handling (`502 Bad Gateway`)
 - `X-Forwarded-*` headers via `httputil.ReverseProxy.Rewrite`
 - Admin API with JSON and CBOR content negotiation (`Accept: application/cbor`)

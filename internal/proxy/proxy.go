@@ -19,9 +19,15 @@ import (
 
 // Backend represents a single upstream HTTP/HTTPS target.
 type Backend struct {
-	RawURL string
-	URL    *url.URL
-	proxy  *httputil.ReverseProxy
+	RawURL      string
+	URL         *url.URL
+	proxy       *httputil.ReverseProxy
+	activeConns atomic.Int64
+}
+
+// ActiveConns returns the current number of in-flight requests on this backend.
+func (b *Backend) ActiveConns() int64 {
+	return b.activeConns.Load()
 }
 
 // Route maps a URL path prefix to a pool of upstream backends.
@@ -31,13 +37,17 @@ type Route struct {
 	Timeout     time.Duration
 	Balancer    string
 	Backends    []*Backend
-	counter     atomic.Uint64
+	balancer    Balancer
 }
 
-// Next selects the next backend using lock-free round-robin.
-func (r *Route) Next() *Backend {
-	idx := (r.counter.Add(1) - 1) % uint64(len(r.Backends))
-	return r.Backends[idx]
+// Acquire selects the next backend and increments its active connection count.
+func (r *Route) Acquire() *Backend {
+	return r.balancer.Acquire()
+}
+
+// Release decrements the active connection count for a backend acquired from this route.
+func (r *Route) Release(b *Backend) {
+	r.balancer.Release(b)
 }
 
 // Router dispatches incoming HTTP requests to matching routes and backends.
@@ -52,13 +62,19 @@ type Snapshot struct {
 	Routes []RouteSnapshot `json:"routes" cbor:"routes"`
 }
 
+// BackendSnapshot is the serializable view of a single upstream backend.
+type BackendSnapshot struct {
+	URL         string `json:"url" cbor:"url"`
+	ActiveConns int64  `json:"active_conns" cbor:"active_conns"`
+}
+
 // RouteSnapshot is the serializable view of a single Route.
 type RouteSnapshot struct {
-	PathPrefix  string   `json:"path_prefix" cbor:"path_prefix"`
-	StripPrefix bool     `json:"strip_prefix" cbor:"strip_prefix"`
-	TimeoutMS   int64    `json:"timeout_ms" cbor:"timeout_ms"`
-	Balancer    string   `json:"balancer" cbor:"balancer"`
-	Backends    []string `json:"backends" cbor:"backends"`
+	PathPrefix  string            `json:"path_prefix" cbor:"path_prefix"`
+	StripPrefix bool              `json:"strip_prefix" cbor:"strip_prefix"`
+	TimeoutMS   int64             `json:"timeout_ms" cbor:"timeout_ms"`
+	Balancer    string            `json:"balancer" cbor:"balancer"`
+	Backends    []BackendSnapshot `json:"backends" cbor:"backends"`
 }
 
 // NewRouter compiles a validated Config into a runnable L7 Router.
@@ -88,11 +104,15 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 		if len(rc.Backends) == 0 {
 			return nil, fmt.Errorf("route %q: at least one backend is required", rc.PathPrefix)
 		}
+		balancerName := rc.Balancer
+		if balancerName == "" {
+			balancerName = config.DefaultBalancer
+		}
 		route := &Route{
 			PathPrefix:  rc.PathPrefix,
 			StripPrefix: rc.StripPrefix,
 			Timeout:     rc.Timeout.Duration,
-			Balancer:    rc.Balancer,
+			Balancer:    balancerName,
 			Backends:    make([]*Backend, 0, len(rc.Backends)),
 		}
 		for _, raw := range rc.Backends {
@@ -147,6 +167,11 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 				proxy:  rp,
 			})
 		}
+		bal, err := newBalancer(balancerName, route.Backends)
+		if err != nil {
+			return nil, fmt.Errorf("route %q: %w", rc.PathPrefix, err)
+		}
+		route.balancer = bal
 		routes = append(routes, route)
 	}
 
@@ -170,7 +195,8 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	backend := route.Next()
+	backend := route.Acquire()
+	defer route.Release(backend)
 	if route.Timeout > 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), route.Timeout)
 		defer cancel()
@@ -183,9 +209,12 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 func (rt *Router) Snapshot() Snapshot {
 	out := make([]RouteSnapshot, len(rt.routes))
 	for i, r := range rt.routes {
-		backends := make([]string, len(r.Backends))
+		backends := make([]BackendSnapshot, len(r.Backends))
 		for j, b := range r.Backends {
-			backends[j] = b.RawURL
+			backends[j] = BackendSnapshot{
+				URL:         b.RawURL,
+				ActiveConns: b.ActiveConns(),
+			}
 		}
 		out[i] = RouteSnapshot{
 			PathPrefix:  r.PathPrefix,

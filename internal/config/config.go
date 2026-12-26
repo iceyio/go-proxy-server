@@ -18,7 +18,9 @@ const (
 	DefaultReadHeaderTimeout = 5 * time.Second
 	DefaultIdleTimeout       = 60 * time.Second
 	DefaultRouteTimeout      = 5 * time.Second
-	DefaultBalancer          = "round_robin"
+	BalancerRoundRobin       = "round_robin"
+	BalancerLeastConn        = "least_conn"
+	DefaultBalancer          = BalancerRoundRobin
 )
 
 // Duration wraps time.Duration so Go duration strings (e.g. "3s", "500ms")
@@ -127,8 +129,9 @@ func validate(cfg *Config) error {
 		if r.Timeout.Duration < 0 {
 			return fmt.Errorf("route %q: timeout must not be negative", r.PathPrefix)
 		}
-		if r.Balancer != "round_robin" {
-			return fmt.Errorf("route %q: unsupported balancer %q (supported: round_robin)", r.PathPrefix, r.Balancer)
+		if r.Balancer != BalancerRoundRobin && r.Balancer != BalancerLeastConn {
+			return fmt.Errorf("route %q: unsupported balancer %q (supported: %s, %s)",
+				r.PathPrefix, r.Balancer, BalancerRoundRobin, BalancerLeastConn)
 		}
 		if len(r.Backends) == 0 {
 			return fmt.Errorf("route %q: at least one backend is required", r.PathPrefix)

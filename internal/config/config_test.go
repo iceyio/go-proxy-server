@@ -73,6 +73,21 @@ routes:
 			},
 		},
 		{
+			name: "parses least_conn balancer",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    balancer: "least_conn"
+    backends:
+      - "http://127.0.0.1:9001"
+`,
+			check: func(t *testing.T, cfg *Config) {
+				if cfg.Routes[0].Balancer != BalancerLeastConn {
+					t.Fatalf("Balancer = %q, want %q", cfg.Routes[0].Balancer, BalancerLeastConn)
+				}
+			},
+		},
+		{
 			name:    "invalid yaml",
 			yaml:    "routes: [invalid",
 			wantErr: "parse yaml",
