@@ -11,6 +11,7 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -19,10 +20,14 @@ import (
 
 // Backend represents a single upstream HTTP/HTTPS target.
 type Backend struct {
-	RawURL      string
-	URL         *url.URL
-	proxy       *httputil.ReverseProxy
-	activeConns atomic.Int64
+	RawURL          string
+	URL             *url.URL
+	proxy           *httputil.ReverseProxy
+	activeConns     atomic.Int64
+	healthy         atomic.Bool
+	healthMu        sync.Mutex
+	consecFailures  int
+	consecSuccesses int
 }
 
 // ActiveConns returns the current number of in-flight requests on this backend.
@@ -55,6 +60,17 @@ type Router struct {
 	routes    []*Route
 	transport *http.Transport
 	logger    *slog.Logger
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+}
+
+// Close stops background health checkers and closes idle upstream connections.
+func (rt *Router) Close() {
+	if rt.cancel != nil {
+		rt.cancel()
+	}
+	rt.wg.Wait()
+	rt.transport.CloseIdleConnections()
 }
 
 // Snapshot describes the active routing table for admin APIs in JSON or CBOR.
@@ -66,6 +82,7 @@ type Snapshot struct {
 type BackendSnapshot struct {
 	URL         string `json:"url" cbor:"url"`
 	ActiveConns int64  `json:"active_conns" cbor:"active_conns"`
+	Healthy     bool   `json:"healthy" cbor:"healthy"`
 }
 
 // RouteSnapshot is the serializable view of a single Route.
@@ -99,7 +116,13 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 		TLSHandshakeTimeout: 3 * time.Second,
 	}
 
+	type routeProbe struct {
+		route *Route
+		hc    *config.HealthCheckConfig
+	}
+
 	routes := make([]*Route, 0, len(cfg.Routes))
+	var probes []routeProbe
 	for _, rc := range cfg.Routes {
 		if len(rc.Backends) == 0 {
 			return nil, fmt.Errorf("route %q: at least one backend is required", rc.PathPrefix)
@@ -107,6 +130,23 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 		balancerName := rc.Balancer
 		if balancerName == "" {
 			balancerName = config.DefaultBalancer
+		}
+		var hc *config.HealthCheckConfig
+		if rc.HealthCheck != nil {
+			copied := *rc.HealthCheck
+			if copied.Interval.Duration <= 0 {
+				copied.Interval.Duration = config.DefaultHealthCheckInterval
+			}
+			if copied.Timeout.Duration <= 0 {
+				copied.Timeout.Duration = config.DefaultHealthCheckTimeout
+			}
+			if copied.UnhealthyThreshold < 1 {
+				copied.UnhealthyThreshold = config.DefaultHealthCheckUnhealthyThreshold
+			}
+			if copied.HealthyThreshold < 1 {
+				copied.HealthyThreshold = config.DefaultHealthCheckHealthyThreshold
+			}
+			hc = &copied
 		}
 		route := &Route{
 			PathPrefix:  rc.PathPrefix,
@@ -123,6 +163,12 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 			targetURL := u
 			prefix := rc.PathPrefix
 			strip := rc.StripPrefix
+
+			backend := &Backend{
+				RawURL: raw,
+				URL:    targetURL,
+			}
+			backend.healthy.Store(true)
 
 			rp := &httputil.ReverseProxy{
 				Transport: transport,
@@ -145,6 +191,13 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 					if errors.Is(err, context.Canceled) {
 						return
 					}
+					if hc != nil && backend.recordFailure(hc.UnhealthyThreshold) {
+						logger.Warn("backend marked unhealthy",
+							"route", prefix,
+							"backend", targetURL.String(),
+							"reason", "passive_error",
+						)
+					}
 					logger.Error("upstream request failed",
 						"route", prefix,
 						"backend", targetURL.String(),
@@ -160,12 +213,27 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 					http.Error(w, "bad gateway", http.StatusBadGateway)
 				},
 			}
+			if hc != nil {
+				unhealthyThreshold := hc.UnhealthyThreshold
+				rp.ModifyResponse = func(resp *http.Response) error {
+					if resp.StatusCode >= http.StatusInternalServerError {
+						if backend.recordFailure(unhealthyThreshold) {
+							logger.Warn("backend marked unhealthy",
+								"route", prefix,
+								"backend", targetURL.String(),
+								"reason", "passive_status",
+								"status", resp.StatusCode,
+							)
+						}
+						return nil
+					}
+					backend.recordTrafficSuccess()
+					return nil
+				}
+			}
 
-			route.Backends = append(route.Backends, &Backend{
-				RawURL: raw,
-				URL:    targetURL,
-				proxy:  rp,
-			})
+			backend.proxy = rp
+			route.Backends = append(route.Backends, backend)
 		}
 		bal, err := newBalancer(balancerName, route.Backends)
 		if err != nil {
@@ -173,6 +241,9 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 		}
 		route.balancer = bal
 		routes = append(routes, route)
+		if hc != nil {
+			probes = append(probes, routeProbe{route: route, hc: hc})
+		}
 	}
 
 	// Longest prefix wins (e.g. /api/v2 matches before /api and /).
@@ -180,11 +251,17 @@ func NewRouter(cfg *config.Config, logger *slog.Logger) (*Router, error) {
 		return len(b.PathPrefix) - len(a.PathPrefix)
 	})
 
-	return &Router{
+	ctx, cancel := context.WithCancel(context.Background())
+	rt := &Router{
 		routes:    routes,
 		transport: transport,
 		logger:    logger,
-	}, nil
+		cancel:    cancel,
+	}
+	for _, p := range probes {
+		rt.startHealthChecker(ctx, p.route, p.hc)
+	}
+	return rt, nil
 }
 
 // ServeHTTP matches the incoming request path to a route and forwards it.
@@ -196,6 +273,10 @@ func (rt *Router) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	backend := route.Acquire()
+	if backend == nil {
+		http.Error(w, "service unavailable", http.StatusServiceUnavailable)
+		return
+	}
 	defer route.Release(backend)
 	if route.Timeout > 0 {
 		ctx, cancel := context.WithTimeout(r.Context(), route.Timeout)
@@ -214,6 +295,7 @@ func (rt *Router) Snapshot() Snapshot {
 			backends[j] = BackendSnapshot{
 				URL:         b.RawURL,
 				ActiveConns: b.ActiveConns(),
+				Healthy:     b.Healthy(),
 			}
 		}
 		out[i] = RouteSnapshot{

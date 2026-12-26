@@ -238,11 +238,15 @@ func TestNewRouterRejectsUnknownBalancer(t *testing.T) {
 
 func BenchmarkBalancers(b *testing.B) {
 	makeBackends := func() []*Backend {
-		return []*Backend{
+		list := []*Backend{
 			{RawURL: "http://127.0.0.1:9001"},
 			{RawURL: "http://127.0.0.1:9002"},
 			{RawURL: "http://127.0.0.1:9003"},
 		}
+		for _, be := range list {
+			be.healthy.Store(true)
+		}
+		return list
 	}
 
 	b.Run("round_robin", func(b *testing.B) {

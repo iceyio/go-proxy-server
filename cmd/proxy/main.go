@@ -95,6 +95,7 @@ func main() {
 			exitCode = 1
 		}
 	}
+	router.Close()
 	if exitCode != 0 {
 		os.Exit(exitCode)
 	}

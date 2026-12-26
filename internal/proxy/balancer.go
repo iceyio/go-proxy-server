@@ -31,10 +31,16 @@ type roundRobinBalancer struct {
 }
 
 func (b *roundRobinBalancer) Acquire() *Backend {
-	idx := (b.counter.Add(1) - 1) % uint64(len(b.backends))
-	target := b.backends[idx]
-	target.activeConns.Add(1)
-	return target
+	n := len(b.backends)
+	start := int((b.counter.Add(1) - 1) % uint64(n))
+	for i := range n {
+		cand := b.backends[(start+i)%n]
+		if cand.Healthy() {
+			cand.activeConns.Add(1)
+			return cand
+		}
+	}
+	return nil
 }
 
 func (b *roundRobinBalancer) Release(target *Backend) {
@@ -55,16 +61,22 @@ func (b *leastConnBalancer) Acquire() *Backend {
 	start := int(b.offset % uint64(n))
 	b.offset++
 
-	best := b.backends[start]
-	bestConns := best.activeConns.Load()
-	for i := 1; i < n; i++ {
+	var best *Backend
+	var bestConns int64
+	for i := range n {
 		cand := b.backends[(start+i)%n]
-		if conns := cand.activeConns.Load(); conns < bestConns {
+		if !cand.Healthy() {
+			continue
+		}
+		conns := cand.activeConns.Load()
+		if best == nil || conns < bestConns {
 			best = cand
 			bestConns = conns
 		}
 	}
-	best.activeConns.Add(1)
+	if best != nil {
+		best.activeConns.Add(1)
+	}
 	b.mu.Unlock()
 	return best
 }

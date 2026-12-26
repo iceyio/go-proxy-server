@@ -14,13 +14,17 @@ import (
 )
 
 const (
-	DefaultListen            = ":8080"
-	DefaultReadHeaderTimeout = 5 * time.Second
-	DefaultIdleTimeout       = 60 * time.Second
-	DefaultRouteTimeout      = 5 * time.Second
-	BalancerRoundRobin       = "round_robin"
-	BalancerLeastConn        = "least_conn"
-	DefaultBalancer          = BalancerRoundRobin
+	DefaultListen                        = ":8080"
+	DefaultReadHeaderTimeout             = 5 * time.Second
+	DefaultIdleTimeout                   = 60 * time.Second
+	DefaultRouteTimeout                  = 5 * time.Second
+	DefaultHealthCheckInterval           = 5 * time.Second
+	DefaultHealthCheckTimeout            = 2 * time.Second
+	DefaultHealthCheckUnhealthyThreshold = 3
+	DefaultHealthCheckHealthyThreshold   = 2
+	BalancerRoundRobin                   = "round_robin"
+	BalancerLeastConn                    = "least_conn"
+	DefaultBalancer                      = BalancerRoundRobin
 )
 
 // Duration wraps time.Duration so Go duration strings (e.g. "3s", "500ms")
@@ -51,13 +55,24 @@ type Config struct {
 	Routes            []RouteConfig `yaml:"routes"`
 }
 
+// HealthCheckConfig configures active HTTP probing and passive failure tracking
+// for a route's upstream backends.
+type HealthCheckConfig struct {
+	Path               string   `yaml:"path"`
+	Interval           Duration `yaml:"interval"`
+	Timeout            Duration `yaml:"timeout"`
+	UnhealthyThreshold int      `yaml:"unhealthy_threshold"`
+	HealthyThreshold   int      `yaml:"healthy_threshold"`
+}
+
 // RouteConfig defines a single L7 path-prefix route and its upstream pool.
 type RouteConfig struct {
-	PathPrefix  string   `yaml:"path_prefix"`
-	StripPrefix bool     `yaml:"strip_prefix"`
-	Timeout     Duration `yaml:"timeout"`
-	Balancer    string   `yaml:"balancer"`
-	Backends    []string `yaml:"backends"`
+	PathPrefix  string             `yaml:"path_prefix"`
+	StripPrefix bool               `yaml:"strip_prefix"`
+	Timeout     Duration           `yaml:"timeout"`
+	Balancer    string             `yaml:"balancer"`
+	Backends    []string           `yaml:"backends"`
+	HealthCheck *HealthCheckConfig `yaml:"health_check"`
 }
 
 // Load reads, parses, applies defaults to, and validates a YAML config file.
@@ -101,6 +116,20 @@ func applyDefaults(cfg *Config) {
 		if cfg.Routes[i].Balancer == "" {
 			cfg.Routes[i].Balancer = DefaultBalancer
 		}
+		if hc := cfg.Routes[i].HealthCheck; hc != nil {
+			if hc.Interval.Duration == 0 {
+				hc.Interval.Duration = DefaultHealthCheckInterval
+			}
+			if hc.Timeout.Duration == 0 {
+				hc.Timeout.Duration = DefaultHealthCheckTimeout
+			}
+			if hc.UnhealthyThreshold == 0 {
+				hc.UnhealthyThreshold = DefaultHealthCheckUnhealthyThreshold
+			}
+			if hc.HealthyThreshold == 0 {
+				hc.HealthyThreshold = DefaultHealthCheckHealthyThreshold
+			}
+		}
 	}
 }
 
@@ -143,6 +172,26 @@ func validate(cfg *Config) error {
 			}
 			if (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 				return fmt.Errorf("route %q backend %d: url %q must use http or https scheme with a host", r.PathPrefix, j, raw)
+			}
+		}
+		if hc := r.HealthCheck; hc != nil {
+			if hc.Path == "" || !strings.HasPrefix(hc.Path, "/") {
+				return fmt.Errorf("route %q: health_check.path %q must start with '/'", r.PathPrefix, hc.Path)
+			}
+			if hc.Interval.Duration <= 0 {
+				return fmt.Errorf("route %q: health_check.interval must be positive", r.PathPrefix)
+			}
+			if hc.Timeout.Duration <= 0 {
+				return fmt.Errorf("route %q: health_check.timeout must be positive", r.PathPrefix)
+			}
+			if hc.Timeout.Duration > hc.Interval.Duration {
+				return fmt.Errorf("route %q: health_check.timeout must not exceed interval", r.PathPrefix)
+			}
+			if hc.UnhealthyThreshold < 1 {
+				return fmt.Errorf("route %q: health_check.unhealthy_threshold must be at least 1", r.PathPrefix)
+			}
+			if hc.HealthyThreshold < 1 {
+				return fmt.Errorf("route %q: health_check.healthy_threshold must be at least 1", r.PathPrefix)
 			}
 		}
 	}

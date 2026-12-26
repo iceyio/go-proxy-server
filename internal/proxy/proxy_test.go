@@ -40,6 +40,7 @@ func mustRouter(t *testing.T, cfg *config.Config) *Router {
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
 	}
+	t.Cleanup(rt.Close)
 	return rt
 }
 

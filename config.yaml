@@ -11,3 +11,9 @@ routes:
     backends:
       - "http://127.0.0.1:9001"
       - "http://127.0.0.1:9002"
+    health_check:
+      path: "/health"
+      interval: "5s"
+      timeout: "2s"
+      unhealthy_threshold: 3
+      healthy_threshold: 2

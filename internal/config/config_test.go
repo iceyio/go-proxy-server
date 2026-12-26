@@ -222,6 +222,124 @@ routes:
 			yaml:    "",
 			wantErr: "at least one route",
 		},
+		{
+			name: "health_check applies defaults",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    health_check:
+      path: "/health"
+`,
+			check: func(t *testing.T, cfg *Config) {
+				hc := cfg.Routes[0].HealthCheck
+				if hc == nil {
+					t.Fatal("expected HealthCheck to be non-nil")
+				}
+				if hc.Path != "/health" {
+					t.Fatalf("Path = %q, want /health", hc.Path)
+				}
+				if hc.Interval.Duration != DefaultHealthCheckInterval {
+					t.Fatalf("Interval = %v, want %v", hc.Interval.Duration, DefaultHealthCheckInterval)
+				}
+				if hc.Timeout.Duration != DefaultHealthCheckTimeout {
+					t.Fatalf("Timeout = %v, want %v", hc.Timeout.Duration, DefaultHealthCheckTimeout)
+				}
+				if hc.UnhealthyThreshold != DefaultHealthCheckUnhealthyThreshold {
+					t.Fatalf("UnhealthyThreshold = %d, want %d", hc.UnhealthyThreshold, DefaultHealthCheckUnhealthyThreshold)
+				}
+				if hc.HealthyThreshold != DefaultHealthCheckHealthyThreshold {
+					t.Fatalf("HealthyThreshold = %d, want %d", hc.HealthyThreshold, DefaultHealthCheckHealthyThreshold)
+				}
+			},
+		},
+		{
+			name: "health_check parses full config",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    health_check:
+      path: "/readyz"
+      interval: "10s"
+      timeout: "3s"
+      unhealthy_threshold: 5
+      healthy_threshold: 4
+`,
+			check: func(t *testing.T, cfg *Config) {
+				hc := cfg.Routes[0].HealthCheck
+				if hc == nil || hc.Path != "/readyz" || hc.Interval.Duration != 10*time.Second ||
+					hc.Timeout.Duration != 3*time.Second || hc.UnhealthyThreshold != 5 || hc.HealthyThreshold != 4 {
+					t.Fatalf("unexpected HealthCheck: %+v", hc)
+				}
+			},
+		},
+		{
+			name: "health_check missing path",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    health_check:
+      interval: "5s"
+`,
+			wantErr: "health_check.path",
+		},
+		{
+			name: "health_check path without leading slash",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    health_check:
+      path: "health"
+`,
+			wantErr: "health_check.path",
+		},
+		{
+			name: "health_check negative interval",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    health_check:
+      path: "/health"
+      interval: "-1s"
+`,
+			wantErr: "health_check.interval",
+		},
+		{
+			name: "health_check timeout exceeds interval",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    health_check:
+      path: "/health"
+      interval: "2s"
+      timeout: "3s"
+`,
+			wantErr: "health_check.timeout must not exceed interval",
+		},
+		{
+			name: "health_check negative threshold",
+			yaml: `
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+    health_check:
+      path: "/health"
+      unhealthy_threshold: -1
+`,
+			wantErr: "health_check.unhealthy_threshold",
+		},
 	}
 
 	for _, tc := range tests {

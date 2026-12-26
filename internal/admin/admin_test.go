@@ -38,6 +38,7 @@ func sampleRouter(t *testing.T) *proxy.Router {
 	if err != nil {
 		t.Fatalf("NewRouter: %v", err)
 	}
+	t.Cleanup(rt.Close)
 	return rt
 }
 
@@ -136,6 +137,9 @@ func TestRoutesNegotiation(t *testing.T) {
 	if jsonSnap.Routes[1].Backends[0].URL == "" {
 		t.Fatalf("expected backend URL to be populated, got empty string")
 	}
+	if !jsonSnap.Routes[1].Backends[0].Healthy {
+		t.Fatalf("expected backend to be healthy by default")
+	}
 
 	// q=0 rejects CBOR and falls back to JSON
 	req = httptest.NewRequest(http.MethodGet, "/routes", nil)
@@ -194,9 +198,9 @@ func BenchmarkSnapshotEncoding(b *testing.B) {
 				TimeoutMS:   3000,
 				Balancer:    "round_robin",
 				Backends: []proxy.BackendSnapshot{
-					{URL: "http://127.0.0.1:9001", ActiveConns: 3},
-					{URL: "http://127.0.0.1:9002", ActiveConns: 1},
-					{URL: "http://127.0.0.1:9003", ActiveConns: 2},
+					{URL: "http://127.0.0.1:9001", ActiveConns: 3, Healthy: true},
+					{URL: "http://127.0.0.1:9002", ActiveConns: 1, Healthy: true},
+					{URL: "http://127.0.0.1:9003", ActiveConns: 2, Healthy: true},
 				},
 			},
 			{
@@ -205,8 +209,8 @@ func BenchmarkSnapshotEncoding(b *testing.B) {
 				TimeoutMS:   2000,
 				Balancer:    "round_robin",
 				Backends: []proxy.BackendSnapshot{
-					{URL: "http://127.0.0.1:9101", ActiveConns: 0},
-					{URL: "http://127.0.0.1:9102", ActiveConns: 0},
+					{URL: "http://127.0.0.1:9101", ActiveConns: 0, Healthy: true},
+					{URL: "http://127.0.0.1:9102", ActiveConns: 0, Healthy: true},
 				},
 			},
 		},
