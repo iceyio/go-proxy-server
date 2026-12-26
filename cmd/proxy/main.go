@@ -29,17 +29,26 @@ func main() {
 		os.Exit(1)
 	}
 
-	router, err := proxy.NewRouter(cfg, logger)
+	router, err := proxy.NewReloadableRouter(cfg, logger)
 	if err != nil {
 		logger.Error("failed to build router", "err", err)
 		os.Exit(1)
 	}
 
+	var certStore *proxy.CertStore
 	proxySrv := &http.Server{
 		Addr:              cfg.Listen,
 		Handler:           router,
 		ReadHeaderTimeout: cfg.ReadHeaderTimeout.Duration,
 		IdleTimeout:       cfg.IdleTimeout.Duration,
+	}
+	if cfg.TLS != nil {
+		certStore, err = proxy.NewCertStore(cfg.TLS.CertFile, cfg.TLS.KeyFile)
+		if err != nil {
+			logger.Error("failed to load tls certificate", "err", err)
+			os.Exit(1)
+		}
+		proxySrv.TLSConfig = certStore.TLSConfig()
 	}
 
 	var adminSrv *http.Server
@@ -55,12 +64,22 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	sighupCh := make(chan os.Signal, 1)
+	signal.Notify(sighupCh, syscall.SIGHUP)
+	defer signal.Stop(sighupCh)
+
 	errCh := make(chan error, 2)
 
 	go func() {
-		logger.Info("proxy server listening", "addr", proxySrv.Addr)
-		if err := proxySrv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			errCh <- err
+		logger.Info("proxy server listening", "addr", proxySrv.Addr, "tls", certStore != nil)
+		var serveErr error
+		if certStore != nil {
+			serveErr = proxySrv.ListenAndServeTLS("", "")
+		} else {
+			serveErr = proxySrv.ListenAndServe()
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			errCh <- serveErr
 		}
 	}()
 
@@ -73,12 +92,19 @@ func main() {
 		}()
 	}
 
-	select {
-	case err := <-errCh:
-		logger.Error("server error", "err", err)
-		stop()
-	case <-ctx.Done():
-		logger.Info("shutdown signal received")
+loop:
+	for {
+		select {
+		case err := <-errCh:
+			logger.Error("server error", "err", err)
+			stop()
+			break loop
+		case <-sighupCh:
+			reloadConfig(*configPath, cfg, router, certStore, logger)
+		case <-ctx.Done():
+			logger.Info("shutdown signal received")
+			break loop
+		}
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
@@ -100,6 +126,32 @@ func main() {
 		os.Exit(exitCode)
 	}
 	logger.Info("shutdown complete")
+}
+
+func reloadConfig(path string, activeCfg *config.Config, router *proxy.ReloadableRouter, certStore *proxy.CertStore, logger *slog.Logger) {
+	newCfg, err := config.Load(path)
+	if err != nil {
+		logger.Error("config reload failed", "path", path, "err", err)
+		return
+	}
+	if newCfg.Listen != activeCfg.Listen || newCfg.AdminListen != activeCfg.AdminListen || (newCfg.TLS != nil) != (activeCfg.TLS != nil) {
+		logger.Warn("listener or tls mode change requires restart",
+			"listen", newCfg.Listen,
+			"admin_listen", newCfg.AdminListen,
+			"tls_enabled", newCfg.TLS != nil,
+		)
+	}
+	if certStore != nil && newCfg.TLS != nil {
+		if err := certStore.Reload(newCfg.TLS.CertFile, newCfg.TLS.KeyFile); err != nil {
+			logger.Error("tls certificate reload failed", "err", err)
+			return
+		}
+	}
+	if err := router.Reload(newCfg); err != nil {
+		logger.Error("router reload failed", "err", err)
+		return
+	}
+	logger.Info("config reloaded", "routes", len(newCfg.Routes))
 }
 
 func newLogger(format string) *slog.Logger {

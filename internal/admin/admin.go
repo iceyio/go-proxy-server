@@ -16,9 +16,14 @@ type HealthResponse struct {
 	Status string `json:"status" cbor:"status"`
 }
 
+// Snapshotter provides a serializable view of the active routing table.
+type Snapshotter interface {
+	Snapshot() proxy.Snapshot
+}
+
 // NewHandler returns an HTTP handler for the admin API supporting JSON by
 // default and CBOR via Accept: application/cbor content negotiation.
-func NewHandler(router *proxy.Router) http.Handler {
+func NewHandler(router Snapshotter) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) {
 		writeNegotiated(w, r, http.StatusOK, HealthResponse{Status: "ok"})

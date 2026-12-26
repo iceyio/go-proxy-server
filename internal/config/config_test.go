@@ -484,6 +484,47 @@ routes:
 `,
 			wantErr: "circuit_breaker.half_open_max_reqs",
 		},
+		{
+			name: "tls parses valid config",
+			yaml: `
+tls:
+  cert_file: "/etc/ssl/cert.pem"
+  key_file: "/etc/ssl/key.pem"
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+`,
+			check: func(t *testing.T, cfg *Config) {
+				if cfg.TLS == nil || cfg.TLS.CertFile != "/etc/ssl/cert.pem" || cfg.TLS.KeyFile != "/etc/ssl/key.pem" {
+					t.Fatalf("unexpected TLS config: %+v", cfg.TLS)
+				}
+			},
+		},
+		{
+			name: "tls missing key_file",
+			yaml: `
+tls:
+  cert_file: "/etc/ssl/cert.pem"
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+`,
+			wantErr: "tls.cert_file and tls.key_file are both required",
+		},
+		{
+			name: "tls missing cert_file",
+			yaml: `
+tls:
+  key_file: "/etc/ssl/key.pem"
+routes:
+  - path_prefix: "/api"
+    backends:
+      - "http://127.0.0.1:9001"
+`,
+			wantErr: "tls.cert_file and tls.key_file are both required",
+		},
 	}
 
 	for _, tc := range tests {

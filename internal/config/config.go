@@ -51,12 +51,19 @@ func (d *Duration) UnmarshalYAML(value *yaml.Node) error {
 	return nil
 }
 
+// TLSConfig configures optional TLS termination on the proxy listener.
+type TLSConfig struct {
+	CertFile string `yaml:"cert_file"`
+	KeyFile  string `yaml:"key_file"`
+}
+
 // Config holds the full configuration for go-proxy-server.
 type Config struct {
 	Listen            string        `yaml:"listen"`
 	AdminListen       string        `yaml:"admin_listen"`
 	ReadHeaderTimeout Duration      `yaml:"read_header_timeout"`
 	IdleTimeout       Duration      `yaml:"idle_timeout"`
+	TLS               *TLSConfig    `yaml:"tls"`
 	Routes            []RouteConfig `yaml:"routes"`
 }
 
@@ -179,6 +186,9 @@ func validate(cfg *Config) error {
 	}
 	if cfg.IdleTimeout.Duration < 0 {
 		return fmt.Errorf("idle_timeout must not be negative")
+	}
+	if cfg.TLS != nil && (cfg.TLS.CertFile == "" || cfg.TLS.KeyFile == "") {
+		return fmt.Errorf("tls.cert_file and tls.key_file are both required")
 	}
 	if len(cfg.Routes) == 0 {
 		return fmt.Errorf("at least one route is required")
